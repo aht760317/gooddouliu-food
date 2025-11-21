@@ -1,338 +1,231 @@
-<!DOCTYPE html>
-<html lang="zh-TW">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>補習班快速訂餐系統</title>
-    <style>
-        /* --- CSS 美化樣式區 --- */
-        :root {
-            --primary-color: #007bff; /* 主色調：藍色 */
-            --secondary-color: #6c757d; /* 次要色調：灰色 */
-            --success-color: #28a745; /* 成功色調：綠色 */
-            --bg-color: #f4f7f6;
-            --card-bg: #ffffff;
-        }
+import sqlite3
+from flask import Flask, render_template, request, jsonify, redirect, url_for, session
+from datetime import date, datetime
+import os
 
-        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; /* 移除手機點擊時的灰色背景 */ }
-        body {
-            font-family: 'Microsoft JhengHei', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-            background-color: var(--bg-color);
-            margin: 0;
-            padding: 20px;
-            display: flex;
-            justify-content: center;
-            align-items: flex-start;
-            min-height: 100vh;
-        }
+app = Flask(__name__)
+# 【重要】請修改這裡的密鑰，隨便打一長串亂碼即可，用於加密登入狀態
+app.secret_key = 'douliu_good_cram_school_secret_key_CHANGE_THIS'
 
-        /* 主容器卡片 */
-        .main-container {
-            background-color: var(--card-bg);
-            width: 100%;
-            max-width: 500px; /* 手機版寬度限制 */
-            padding: 25px;
-            border-radius: 16px;
-            box-shadow: 0 4px 20px rgba(0,0,0,0.08);
-        }
+# 資料庫檔案名稱 (會自動建立在同一個資料夾下)
+DB_NAME = 'tutoring.db'
 
-        h2 {
-            text-align: center;
-            color: #333;
-            margin-bottom: 25px;
-            font-weight: 600;
-        }
-        h3.step-title {
-            color: var(--primary-color);
-            margin-bottom: 15px;
-            font-size: 1.2rem;
-        }
+# ================== 資料庫管理區 ==================
 
-        /* 隱藏與顯示步驟的控制 */
-        .step-section { display: none; /* 預設隱藏所有步驟 */ animation: fadeIn 0.3s ease-in-out; }
-        .step-section.active { display: block; /* 只顯示當前步驟 */ }
-        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+def get_db_connection():
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row # 讓回傳結果可以用欄位名稱存取
+    return conn
 
-        /* --- 按鈕通用樣式 (核心重點) --- */
-        .grid-container {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); /* 自動排版，最小寬度140px */
-            gap: 15px;
-            margin-bottom: 20px;
-        }
+def init_db():
+    """初始化資料庫：建立所需的資料表"""
+    if not os.path.exists(DB_NAME):
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        # 1. 班級表
+        cursor.execute('''CREATE TABLE IF NOT EXISTS classes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL
+        )''')
+        # 2. 學生表
+        cursor.execute('''CREATE TABLE IF NOT EXISTS students (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            class_id INTEGER,
+            is_active BOOLEAN DEFAULT 1,
+            FOREIGN KEY (class_id) REFERENCES classes (id)
+        )''')
+        # 3. 菜單池 (所有可選的餐點)
+        cursor.execute('''CREATE TABLE IF NOT EXISTS menu_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            default_price INTEGER NOT NULL,
+            is_active BOOLEAN DEFAULT 1
+        )''')
+        # 4. 訂單表
+        cursor.execute('''CREATE TABLE IF NOT EXISTS orders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_date DATE NOT NULL,
+            student_id INTEGER,
+            student_name_snapshot TEXT,
+            item_id INTEGER,
+            item_name_snapshot TEXT,
+            price_snapshot INTEGER,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (student_id) REFERENCES students (id)
+        )''')
+        
+        # --- 預設塞入一些範例資料 (第一次執行時) ---
+        cursor.execute("INSERT INTO classes (name) VALUES ('國一英文A班'), ('國二數學B班')")
+        cursor.execute("INSERT INTO students (name, class_id) VALUES ('王小明', 1), ('李大華', 1), ('張小美', 2)")
+        cursor.execute("INSERT INTO menu_items (name, default_price) VALUES ('招牌排骨飯', 90), ('酥炸雞腿飯', 100), ('素食便當', 80)")
+        
+        conn.commit()
+        conn.close()
+        print("資料庫與範例資料初始化完成！")
 
-        .big-btn {
-            width: 100%;
-            padding: 20px 15px;
-            font-size: 18px;
-            font-weight: 500;
-            border: 2px solid transparent;
-            border-radius: 12px;
-            cursor: pointer;
-            transition: all 0.2s;
-            background-color: #e9ecef;
-            color: #495057;
-            text-align: center;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-        }
+# 檢查是否登入的裝飾器
+def login_required(f):
+    from functools import wraps
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        if 'logged_in' not in session:
+            return redirect(url_for('login'))
+        return f(*args, **kwargs)
+    return decorated_function
 
-        /* 選中或 Hover 的狀態 */
-        .big-btn:active, .big-btn:hover {
-            background-color: #dbe4ff;
-            color: var(--primary-color);
-            border-color: var(--primary-color);
-            transform: translateY(-2px);
-        }
+# ================== 前台 Kiosk API 與頁面 ==================
 
-        /* 菜單卡片特別樣式 */
-        .menu-card-btn {
-            background-color: #fff;
-            border: 2px solid #eee;
-            padding: 15px;
-        }
-        .menu-card-btn .item-name { font-size: 1.1rem; margin-bottom: 8px; }
-        .menu-card-btn .item-price {
-            font-size: 1.3rem;
-            font-weight: bold;
-            color: #e85d04; /* 價格用顯眼的橘色 */
-        }
-        .menu-card-btn:active { background-color: #fff3e0; border-color: #e85d04; }
+@app.route('/')
+def kiosk_index():
+    """顯示點餐首頁"""
+    return render_template('kiosk.html')
 
-        /* 返回與導覽按鈕 */
-        .nav-btn {
-            padding: 10px 20px;
-            border: none;
-            border-radius: 8px;
-            font-size: 16px;
-            cursor: pointer;
-            background-color: var(--secondary-color);
-            color: white;
-            margin-bottom: 15px;
-            display: inline-flex;
-            align-items: center;
-        }
-        .nav-btn svg { margin-right: 8px; }
+@app.route('/api/kiosk-data')
+def get_kiosk_data():
+    """API: 提供前台所需的班級、學生、今日菜單資料"""
+    conn = get_db_connection()
+    classes = conn.execute('SELECT * FROM classes').fetchall()
+    students = conn.execute('SELECT * FROM students WHERE is_active = 1').fetchall()
+    # 這裡簡化處理，直接撈出所有啟用的菜單當作今日菜單
+    menu = conn.execute('SELECT * FROM menu_items WHERE is_active = 1').fetchall()
+    conn.close()
+    
+    return jsonify({
+        "classes": [dict(row) for row in classes],
+        "students": [dict(row) for row in students],
+        "todayMenu": [dict(row) for row in menu]
+    })
 
-        /* 成功畫面 */
-        .success-message {
-            text-align: center;
-            padding: 40px 20px;
-            color: var(--success-color);
-        }
-        .success-icon { font-size: 60px; margin-bottom: 20px; display: block; }
-        .order-summary-text { font-size: 18px; color: #555; margin-top: 10px; line-height: 1.6; }
-        .auto-reset-hint { color: #999; font-size: 14px; margin-top: 30px; }
+@app.route('/api/submit-order', methods=['POST'])
+def submit_order():
+    """API: 接收前台訂單並寫入資料庫"""
+    data = request.json
+    student_id = data.get('student_id')
+    menu_item_id = data.get('menu_item_id')
+    today_str = str(date.today())
 
-    </style>
-</head>
-<body>
+    conn = get_db_connection()
+    
+    # 1. 驗證資料並抓取快照資訊
+    student = conn.execute('SELECT * FROM students WHERE id = ?', (student_id,)).fetchone()
+    menu_item = conn.execute('SELECT * FROM menu_items WHERE id = ?', (menu_item_id,)).fetchone()
+    
+    if not student or not menu_item:
+        conn.close()
+        return jsonify({"success": False, "message": "資料錯誤"}), 400
 
-    <div class="main-container">
-        <h2 id="main-title">今日晚餐訂購</h2>
+    # 2. 檢查今日是否已訂購 (防止重複按)
+    existing = conn.execute('SELECT id FROM orders WHERE student_id = ? AND order_date = ?', (student_id, today_str)).fetchone()
+    if existing:
+        conn.close()
+        return jsonify({"success": False, "message": f"{student['name']} 今天已經訂過了喔！"}), 400
 
-        <div id="step1-class" class="step-section active">
-            <h3 class="step-title">請選擇您的班級：</h3>
-            <div class="grid-container" id="class-buttons-container"></div>
-        </div>
+    # 3. 寫入訂單 (重要：記錄當下價格快照)
+    conn.execute('''
+        INSERT INTO orders (order_date, student_id, student_name_snapshot, item_id, item_name_snapshot, price_snapshot)
+        VALUES (?, ?, ?, ?, ?, ?)
+    ''', (today_str, student['id'], student['name'], menu_item['id'], menu_item['name'], menu_item['default_price']))
+    
+    conn.commit()
+    conn.close()
+    print(f"訂單成功: {student['name']} - {menu_item['name']}")
+    return jsonify({"success": True, "student_name": student['name'], "item_name": menu_item['name']})
 
 
-        <div id="step2-student" class="step-section">
-             <button class="nav-btn" onclick="goBackToStep1()">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
-                重選班級
-            </button>
-            <h3 class="step-title">請點擊您的姓名：</h3>
-             <div class="grid-container" id="student-buttons-container"></div>
-        </div>
+# ================== 後台管理頁面 ==================
+
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    """後台登入頁面"""
+    error = None
+    if request.method == 'POST':
+        # 【重要】請修改這裡的預設帳號密碼
+        if request.form['username'] == 'admin' and request.form['password'] == 'good123':
+            session['logged_in'] = True
+            return redirect(url_for('admin_dashboard'))
+        else:
+            error = '帳號或密碼錯誤'
+    return render_template('login.html', error=error)
+
+@app.route('/logout')
+def logout():
+    session.pop('logged_in', None)
+    return redirect(url_for('login'))
+
+@app.route('/admin')
+@login_required
+def admin_dashboard():
+    """後台主頁：顯示今日訂單概況"""
+    today_str = str(date.today())
+    conn = get_db_connection()
+    
+    # 查詢今日訂單明細
+    orders = conn.execute('''
+        SELECT o.*, c.name as class_name 
+        FROM orders o
+        LEFT JOIN students s ON o.student_id = s.id
+        LEFT JOIN classes c ON s.class_id = c.id
+        WHERE order_date = ?
+        ORDER BY c.name, s.name
+    ''', (today_str,)).fetchall()
+
+    # 查詢今日統計 (給店家叫貨用)
+    summary = conn.execute('''
+        SELECT item_name_snapshot, COUNT(*) as count, SUM(price_snapshot) as subtotal
+        FROM orders
+        WHERE order_date = ?
+        GROUP BY item_name_snapshot
+    ''', (today_str,)).fetchall()
+    
+    total_amount = sum(row['subtotal'] for row in summary) if summary else 0
+    
+    conn.close()
+    return render_template('admin.html', today=today_str, orders=orders, summary=summary, total_amount=total_amount)
+
+# --- 後台資料管理功能 (新增學生/菜單) ---
+# 為了簡化程式碼，這裡只提供最基礎的「新增」功能示範。
+# 完整的增刪改查會需要更多程式碼。
+
+@app.route('/admin/add_student', methods=['POST'])
+@login_required
+def add_student():
+    name = request.form.get('name')
+    class_id = request.form.get('class_id')
+    if name and class_id:
+        conn = get_db_connection()
+        conn.execute('INSERT INTO students (name, class_id) VALUES (?, ?)', (name, class_id))
+        conn.commit()
+        conn.close()
+    return redirect(url_for('admin_management'))
+
+@app.route('/admin/add_menu_item', methods=['POST'])
+@login_required
+def add_menu_item():
+    name = request.form.get('name')
+    price = request.form.get('price')
+    if name and price:
+        conn = get_db_connection()
+        conn.execute('INSERT INTO menu_items (name, default_price) VALUES (?, ?)', (name, price))
+        conn.commit()
+        conn.close()
+    return redirect(url_for('admin_management'))
+
+@app.route('/admin/management')
+@login_required
+def admin_management():
+    """後台：資料管理頁面"""
+    conn = get_db_connection()
+    classes = conn.execute('SELECT * FROM classes').fetchall()
+    students = conn.execute('SELECT s.*, c.name as class_name FROM students s LEFT JOIN classes c ON s.class_id = c.id WHERE s.is_active=1').fetchall()
+    menu_items = conn.execute('SELECT * FROM menu_items WHERE is_active=1').fetchall()
+    conn.close()
+    return render_template('admin_manage.html', classes=classes, students=students, menu_items=menu_items)
 
 
-        <div id="step3-menu" class="step-section">
-             <button class="nav-btn" onclick="goBackToStep2()">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
-                重選姓名
-            </button>
-            <h3 class="step-title">Hi, <span id="current-student-name" style="font-weight:bold; text-decoration: underline;"></span>，今天想吃什麼？</h3>
-             <div class="grid-container" id="menu-container"></div>
-        </div>
-
-
-        <div id="step4-success" class="step-section success-message">
-            <span class="success-icon">✅</span>
-            <h2>訂購成功！</h2>
-            <div class="order-summary-text" id="order-summary"></div>
-            <p class="auto-reset-hint">畫面將在 3 秒後自動回到首頁...</p>
-            <button class="nav-btn" style="background-color: var(--primary-color); margin-top: 20px;" onclick="resetApp()">立即返回首頁</button>
-        </div>
-
-    </div>
-
-
-    <script>
-        // ================= 1. 模擬資料來源 (之後會從後端資料庫抓取) =================
-        const mockData = {
-            classes: [
-                { id: 'c1', name: '國一英文A班' },
-                { id: 'c2', name: '國二數學B班' },
-                { id: 'c3', name: '高三衝刺班' }
-            ],
-            students: [
-                // class_id 對應上面的班級 id
-                { id: 's1', name: '王小明', class_id: 'c1' },
-                { id: 's2', name: '李大華', class_id: 'c1' },
-                { id: 's3', name: '陳美麗', class_id: 'c1' },
-                { id: 's4', name: '張志豪', class_id: 'c2' },
-                { id: 's5', name: '林雅婷', class_id: 'c2' },
-                { id: 's6', name: '郭富城', class_id: 'c3' }
-            ],
-            todayMenu: [
-                { id: 'm1', name: '招牌排骨飯', price: 90 },
-                { id: 'm2', name: '酥炸雞腿飯', price: 100 },
-                { id: 'm3', name: '滷肉飯便當', price: 75 },
-                { id: 'm4', name: '健康素食餐', price: 85 }
-            ]
-        };
-
-        // ================= 2. 狀態變數 (記住現在使用者選了什麼) =================
-        let state = {
-            selectedClassId: null,
-            selectedStudent: null,
-            resetTimer: null
-        };
-
-        // ================= 3. 頁面初始化 =================
-        document.addEventListener('DOMContentLoaded', () => {
-            // 網頁載入後，先把第一步的「班級按鈕」產生出來
-            renderClassButtons();
-        });
-
-
-        // ================= 4. 畫面渲染與流程控制函數 =================
-
-        // [核心] 切換顯示步驟的工具函數
-        function showStep(stepId) {
-            // 先隱藏所有步驟
-            document.querySelectorAll('.step-section').forEach(el => el.classList.remove('active'));
-            // 顯示指定的步驟
-            document.getElementById(stepId).classList.add('active');
-            // 調整主標題顯示
-            document.getElementById('main-title').style.display = (stepId === 'step4-success') ? 'none' : 'block';
-        }
-
-        // --- 步驟一：產生班級按鈕 ---
-        function renderClassButtons() {
-            const container = document.getElementById('class-buttons-container');
-            container.innerHTML = ''; // 清空容器
-            mockData.classes.forEach(cls => {
-                // 建立一個大按鈕
-                const btn = document.createElement('button');
-                btn.className = 'big-btn';
-                btn.innerText = cls.name;
-                // 設定點擊事件：選定班級並進入下一步
-                btn.onclick = () => handleClassSelect(cls.id);
-                container.appendChild(btn);
-            });
-        }
-
-        // 處理班級選擇事件
-        function handleClassSelect(classId) {
-            state.selectedClassId = classId;
-            // 根據選的班級，篩選出該班的學生
-            const filteredStudents = mockData.students.filter(s => s.class_id === classId);
-            // 產生學生按鈕
-            renderStudentButtons(filteredStudents);
-            // 切換到步驟二
-            showStep('step2-student');
-        }
-
-
-        // --- 步驟二：產生學生按鈕 ---
-        function renderStudentButtons(students) {
-            const container = document.getElementById('student-buttons-container');
-            container.innerHTML = '';
-            students.forEach(student => {
-                const btn = document.createElement('button');
-                btn.className = 'big-btn';
-                btn.innerText = student.name;
-                // 設定點擊事件：選定學生並進入下一步
-                btn.onclick = () => handleStudentSelect(student);
-                container.appendChild(btn);
-            });
-        }
-
-        // 處理學生選擇事件
-        function handleStudentSelect(student) {
-            state.selectedStudent = student;
-            // 更新步驟三標題上的學生名字
-            document.getElementById('current-student-name').innerText = student.name;
-            // 產生菜單卡片
-            renderMenuCards();
-            // 切換到步驟三
-            showStep('step3-menu');
-        }
-
-
-        // --- 步驟三：產生菜單卡片 ---
-        function renderMenuCards() {
-            const container = document.getElementById('menu-container');
-            container.innerHTML = '';
-            mockData.todayMenu.forEach(item => {
-                const btn = document.createElement('button');
-                // 使用特別的菜單卡片樣式
-                btn.className = 'big-btn menu-card-btn';
-                // 卡片內容包含名稱和價格
-                btn.innerHTML = `
-                    <div class="item-name">${item.name}</div>
-                    <div class="item-price">$${item.price}</div>
-                `;
-                // 設定點擊事件：確認訂購
-                btn.onclick = () => handleOrderConfirm(item);
-                container.appendChild(btn);
-            });
-        }
-
-        // --- 步驟四：處理訂購確認與成功畫面 ---
-        function handleOrderConfirm(menuItem) {
-            // 這裡之後會加上發送資料到後端 API 的程式碼
-            // 現在先模擬訂購成功
-
-            console.log(`訂單成立：學生 ${state.selectedStudent.name} 點了 ${menuItem.name}`);
-
-            // 更新成功畫面的摘要文字
-            const summaryHtml = `
-                <strong>${state.selectedStudent.name}</strong> 您好<br>
-                已為您預訂一份：<br>
-                <span style="font-size: 1.2em; color: #e85d04; font-weight:bold;">${menuItem.name} ($${menuItem.price})</span>
-            `;
-            document.getElementById('order-summary').innerHTML = summaryHtml;
-
-            // 顯示成功步驟
-            showStep('step4-success');
-
-            // 設定 3 秒後自動重置系統 (Kiosk 模式關鍵)
-            if (state.resetTimer) clearTimeout(state.resetTimer);
-            state.resetTimer = setTimeout(resetApp, 3000);
-        }
-
-        // ================= 5. 導覽與重置函數 =================
-
-        // 返回上一步
-        function goBackToStep1() { showStep('step1-class'); state.selectedClassId = null; }
-        function goBackToStep2() { showStep('step2-student'); state.selectedStudent = null; }
-
-        // 重置整個 App 回到初始狀態
-        function resetApp() {
-            if (state.resetTimer) clearTimeout(state.resetTimer);
-            state = { selectedClassId: null, selectedStudent: null, resetTimer: null };
-            showStep('step1-class');
-            // 重新渲染班級按鈕以防萬一
-            renderClassButtons();
-             // 捲動到頁面頂部
-            window.scrollTo(0, 0);
-        }
-
-    </script>
-</body>
-</html>
+# ================== 主程式啟動 ==================
+if __name__ == '__main__':
+    # 第一次執行時初始化資料庫
+    init_db()
+    # 啟動 Web 伺服器，host='0.0.0.0' 讓區網內其他電腦可以連線
+    app.run(debug=True, host='0.0.0.0', port=5000)
