@@ -1,0 +1,144 @@
+from flask import Flask, request, jsonify, render_template_string
+from datetime import date
+
+app = Flask(__name__)
+
+# ==========================================
+# 模擬資料庫數據 (真實環境會儲存在 MySQL/PostgreSQL)
+# ==========================================
+
+# 1. 班級與學生資料
+classes_db = [
+    {"id": 101, "name": "國一英文A班"},
+    {"id": 102, "name": "國二數學B班"}
+]
+students_db = [
+    {"id": 1, "name": "王小明", "class_id": 101},
+    {"id": 2, "name": "李大華", "class_id": 101},
+    {"id": 3, "name": "張小美", "class_id": 102}
+]
+
+# 2. 今日菜單 (通常由後台設定，這裡模擬今日是 2023-10-27)
+# 注意：這裡已經定義好了「今日價格」
+today_menu_db = [
+    {"id": 901, "name": "招牌排骨飯", "price": 85},
+    {"id": 902, "name": "酥炸雞腿飯", "price": 95},
+    {"id": 903, "name": "健康素食餐", "price": 80}
+]
+
+# 3. 訂單紀錄表 (最重要的部分！)
+# 結構：{date: "2023-10-27", student_id: 1, menu_item_name: "...", deal_price: 85}
+orders_db = []
+
+# ==========================================
+# 後端 API 路由
+# ==========================================
+
+# [API] 取得訂餐前台所需的所有基礎資料
+@app.route('/api/kiosk-data', methods=['GET'])
+def get_kiosk_data():
+    return jsonify({
+        "classes": classes_db,
+        "students": students_db,
+        "today_menu": today_menu_db,
+        "today_date": str(date.today())
+    })
+
+# [API] 接收學生訂餐請求 (核心商業邏輯)
+@app.route('/api/place-order', methods=['POST'])
+def place_order():
+    data = request.json
+    student_id = data.get('student_id')
+    menu_item_id = data.get('menu_item_id')
+    
+    # 1. 驗證資料 (在真實資料庫中查詢是否存在)
+    student = next((s for s in students_db if s["id"] == student_id), None)
+    menu_item = next((m for m in today_menu_db if m["id"] == menu_item_id), None)
+    
+    if not student or not menu_item:
+        return jsonify({"status": "error", "message": "資料錯誤"}), 400
+
+    today_str = str(date.today())
+
+    # 2. 檢查該學生今天是否已經訂過了 (避免重複訂購)
+    existing_order = next((o for o in orders_db if o["student_id"] == student_id and o["date"] == today_str), None)
+    if existing_order:
+        return jsonify({"status": "error", "message": f"{student['name']} 今天已經訂過餐了！"}), 400
+        # 註：實際需求中，也可能是允許修改訂單，看補習班規定。
+
+    # 3. 建立訂單紀錄 (寫入資料庫的核心步驟)
+    new_order = {
+        "id": len(orders_db) + 1, # 模擬流水號
+        "date": today_str,
+        "student_id": student["id"],
+        "student_name_snapshot": student["name"], # 方便顯示用
+        "menu_item_id": menu_item["id"],
+        "menu_item_name_snapshot": menu_item["name"], # 方便顯示用及記錄當時名稱
+        "deal_price": menu_item["price"]  # [關鍵] 記錄下單時的價格快照！
+    }
+    orders_db.append(new_order)
+    
+    print(f"訂單成立: {student['name']} 點了 {menu_item['name']} (${menu_item['price']})")
+    return jsonify({"status": "success", "message": "訂餐成功！", "order": new_order})
+
+
+# ==========================================
+# 模擬後台報表頁面 (簡易 HTML 呈現)
+# ==========================================
+@app.route('/admin/daily-report')
+def admin_daily_report():
+    today_str = str(date.today())
+    # 篩選今日訂單
+    today_orders = [o for o in orders_db if o["date"] == today_str]
+    
+    # 計算今日總金額
+    total_amount = sum(o["deal_price"] for o in today_orders)
+    
+    # 統計各品項數量 (給便當店叫貨用)
+    summary = {}
+    for o in today_orders:
+        item_name = o["menu_item_name_snapshot"]
+        summary[item_name] = summary.get(item_name, 0) + 1
+
+    # 簡易 HTML 模板
+    html = """
+    <h1>管理後台 - 今日結算</h1>
+    <p>日期: {{ today }}</p>
+    <hr>
+    <h3>叫貨統計 (打電話給店家):</h3>
+    <ul>
+        {% for item, count in summary.items() %}
+        <li>{{ item }}: {{ count }} 份</li>
+        {% endfor %}
+    </ul>
+    <p><strong>今日預估總金額: ${{ total_amount }}</strong></p>
+    <hr>
+    <h3>訂單明細:</h3>
+    <table border="1" cellpadding="5">
+        <tr><th>學生</th><th>餐點</th><th>價格</th></tr>
+        {% for order in orders %}
+        <tr>
+            <td>{{ order.student_name_snapshot }}</td>
+            <td>{{ order.menu_item_name_snapshot }}</td>
+            <td>${{ order.deal_price }}</td>
+        </tr>
+        {% endfor %}
+    </table>
+    """
+    return render_template_string(html, today=today_str, orders=today_orders, summary=summary, total_amount=total_amount)
+
+
+if __name__ == '__main__':
+    # 為了演示方便，預先塞入一筆訂單
+    # 假設王小明今天已經點了排骨飯
+    orders_db.append({
+        "id": 1,
+        "date": str(date.today()),
+        "student_id": 1,
+        "student_name_snapshot": "王小明",
+        "menu_item_id": 901,
+        "menu_item_name_snapshot": "招牌排骨飯",
+        "deal_price": 85
+    })
+    print("系統啟動。請使用 Postman 或前端工具測試 API，或訪問 /admin/daily-report 查看後台。")
+    app.run(debug=True, port=5000)
